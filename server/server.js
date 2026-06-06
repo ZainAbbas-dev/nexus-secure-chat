@@ -150,7 +150,7 @@ io.on('connection', (socket) => {
 const PORT = process.env.PORT || 5000;
 
 app.use(cors(corsOptions));
-app.use(express.json());
+app.use(express.json({ limit: '8mb' }));
 app.use('/uploads', express.static(uploadDir)); 
 app.use('/api/auth', authRoutes);
 
@@ -161,7 +161,7 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
 });
 
 app.put('/api/users/profile', async (req, res) => {
-  const { email, full_name, avatar, about, status } = req.body;
+  const { email, full_name, avatar = '', about = '', status = 'Online' } = req.body;
   try {
     const result = await pool.query(
       'UPDATE users SET full_name = $1, avatar = $2, about = $3, status = $4 WHERE email = $5 RETURNING id, full_name, email, avatar, about, status', 

@@ -14,7 +14,7 @@ export default function MessageList({
 
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-4 relative">
-      {visibleMessages.map((msg) => {
+      {visibleMessages.map((msg, index) => {
         const isMe = msg.author === user?.full_name;
         const isFileUrl = msg.message.startsWith(`${API_URL}/uploads/`);
         const isImage = isFileUrl && msg.message.match(/\.(jpeg|jpg|gif|png|webp)$/i) != null;
@@ -22,7 +22,7 @@ export default function MessageList({
         const isCodeBlock = msg.message === "LIVE_CODE_BLOCK";
         
         const spamFlag = !isMe && !msg.is_deleted && !isFileUrl && !isCodeBlock && isSpam(msg.message);
-        const messageKey = msg.id || msg.tempId || `msg-${Math.random()}`;
+        const messageKey = msg.id || msg.tempId || `msg-${index}`;
 
         return (
           <div key={messageKey} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} group relative`}>

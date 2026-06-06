@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { X, Camera, Lock, User as UserIcon, Shield, CheckCircle, AlertCircle } from 'lucide-react';
+import { X, Camera, Lock, User as UserIcon, Shield, CheckCircle, AlertCircle, Trash2 } from 'lucide-react';
 import axios from 'axios';
 
 export default function ProfileModal({
@@ -9,7 +9,8 @@ export default function ProfileModal({
   setShowProfileModal,
   profilePicRef,
   handleAvatarUpload,
-  handleProfileUpdate // Note: Ensure this parent function passes the new fields if needed, or we handle it here
+  handleRemoveAvatar,
+  handleProfileUpdate
 }) {
   const [activeTab, setActiveTab] = useState('general');
   const [about, setAbout] = useState(user?.about || "");
@@ -27,21 +28,7 @@ export default function ProfileModal({
     e.preventDefault();
     setIsLoading(true);
     try {
-      // Assuming your parent handleProfileUpdate can be bypassed for this more complex local update,
-      // or you can pass these parameters up. For isolation, we call it directly here:
-      const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
-      const res = await axios.put(`${API_URL}/api/users/profile`, { 
-        email: user.email, 
-        full_name: editName, 
-        avatar: user.avatar || '',
-        about: about,
-        status: status
-      });
-      
-      // Update local storage and close
-      const updatedUser = { ...user, ...res.data };
-      localStorage.setItem('nexus_user', JSON.stringify(updatedUser));
-      window.location.reload(); // Quick refresh to apply states globally across components
+      await handleProfileUpdate(e, { about, status });
     } catch (err) {
       console.error("Failed to update profile", err);
     } finally {
@@ -126,6 +113,16 @@ export default function ProfileModal({
                   </div>
                 </div>
                 <input type="file" accept="image/*" ref={profilePicRef} onChange={handleAvatarUpload} className="hidden" />
+                {user?.avatar && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveAvatar}
+                    className="mt-3 inline-flex items-center gap-2 rounded-xl border border-red-500/50 px-4 py-2 text-sm font-medium text-red-300 hover:bg-red-500/10 transition"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Remove photo
+                  </button>
+                )}
               </div>
 
               <div className="space-y-4">

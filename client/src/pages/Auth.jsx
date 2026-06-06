@@ -34,11 +34,9 @@ export default function Auth() {
       const response = await axios.post(`${import.meta.env.VITE_API_URL}/api/auth${endpoint}`, payload);
       
       if (!isLogin) {
-        // --- SIGN UP SUCCESS LOGIC ---
-        // Show success message, switch to login view, clear password/name but keep email
-        setSuccessMsg('Account created successfully! Please log in.');
-        setIsLogin(true);
-        setFormData({ ...formData, password: '', fullName: '' });
+        localStorage.setItem('nexus_token', response.data.token);
+        localStorage.setItem('nexus_user', JSON.stringify(response.data.user));
+        navigate('/chat');
       } else {
         // --- LOGIN SUCCESS LOGIC ---
         // Save tokens and navigate to dashboard

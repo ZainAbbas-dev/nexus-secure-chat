@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import CryptoJS from 'crypto-js';
 
 export const useWhiteboard = (socket, room, roomKey) => {
@@ -9,6 +9,16 @@ export const useWhiteboard = (socket, room, roomKey) => {
   const canvasRef = useRef(null);
   const ctxRef = useRef(null);
   const lastPos = useRef({ x: 0, y: 0 });
+
+  const drawOnCanvas = useCallback((start, end, color) => {
+    if (!ctxRef.current) return;
+    ctxRef.current.beginPath();
+    ctxRef.current.strokeStyle = color;
+    ctxRef.current.moveTo(start.x, start.y);
+    ctxRef.current.lineTo(end.x, end.y);
+    ctxRef.current.stroke();
+    ctxRef.current.closePath();
+  }, []);
 
   useEffect(() => {
     if (showWhiteboard && canvasRef.current) {
@@ -31,7 +41,7 @@ export const useWhiteboard = (socket, room, roomKey) => {
         const { start, end, color } = JSON.parse(bytes.toString(CryptoJS.enc.Utf8));
         drawOnCanvas(start, end, color);
       } catch (err) {
-        console.error("Whiteboard decryption failed");
+        console.error("Whiteboard decryption failed", err);
       }
     };
 
@@ -48,17 +58,7 @@ export const useWhiteboard = (socket, room, roomKey) => {
       socket.off("receive_whiteboard_draw", handleReceiveDraw);
       socket.off("receive_whiteboard_clear", handleReceiveClear);
     };
-  }, [socket, roomKey]);
-
-  const drawOnCanvas = (start, end, color) => {
-    if (!ctxRef.current) return;
-    ctxRef.current.beginPath();
-    ctxRef.current.strokeStyle = color;
-    ctxRef.current.moveTo(start.x, start.y);
-    ctxRef.current.lineTo(end.x, end.y);
-    ctxRef.current.stroke();
-    ctxRef.current.closePath();
-  };
+  }, [socket, roomKey, drawOnCanvas]);
 
   const startDrawing = ({ nativeEvent }) => {
     lastPos.current = { x: nativeEvent.offsetX, y: nativeEvent.offsetY };

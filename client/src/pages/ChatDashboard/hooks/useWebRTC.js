@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 
 const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 
@@ -10,6 +10,21 @@ export const useWebRTC = (socket, user, room) => {
 
   const callRoomRef = useRef(null);
   const peerConnectionRef = useRef(null);
+
+  const endCallLocal = useCallback(() => {
+    if (peerConnectionRef.current) {
+      peerConnectionRef.current.close();
+      peerConnectionRef.current = null;
+    }
+    if (localStream) {
+      localStream.getTracks().forEach(track => track.stop());
+    }
+    setLocalStream(null);
+    setRemoteStream(null);
+    setCallStatus('idle');
+    setIncomingCallData(null);
+    callRoomRef.current = null;
+  }, [localStream]);
 
   useEffect(() => {
     if (!socket) return;
@@ -47,7 +62,7 @@ export const useWebRTC = (socket, user, room) => {
       socket.off("receive_ice_candidate", handleReceiveIceCandidate);
       socket.off("call_ended", handleCallEnded);
     };
-  }, [socket]);
+  }, [socket, endCallLocal]);
 
   const setupPeerConnection = () => {
     const pc = new RTCPeerConnection(rtcConfig);
@@ -122,21 +137,6 @@ export const useWebRTC = (socket, user, room) => {
     
     socket.emit("answer_call", { room, answer });
     setCallStatus('active');
-  };
-
-  const endCallLocal = () => {
-    if (peerConnectionRef.current) {
-      peerConnectionRef.current.close();
-      peerConnectionRef.current = null;
-    }
-    if (localStream) {
-      localStream.getTracks().forEach(track => track.stop());
-    }
-    setLocalStream(null);
-    setRemoteStream(null);
-    setCallStatus('idle');
-    setIncomingCallData(null);
-    callRoomRef.current = null;
   };
 
   const endCallNetwork = () => {

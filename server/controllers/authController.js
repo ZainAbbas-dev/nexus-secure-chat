@@ -11,11 +11,10 @@ const register = async (req, res) => {
     if (userCheck.rows.length > 0) return res.status(400).json({ error: 'User already exists' });
 
     // Hash password & save
-    const salt = await bcrypt.genSalt(10);
-    const hash = await bcrypt.hash(password, salt);
+    const hash = await bcrypt.hash(password, 8);
     
     const newUser = await pool.query(
-      'INSERT INTO users (full_name, email, password_hash) VALUES ($1, $2, $3) RETURNING id, full_name, email',
+      'INSERT INTO users (full_name, email, password_hash) VALUES ($1, $2, $3) RETURNING id, full_name, email, avatar, about, status',
       [fullName, email, hash]
     );
 
@@ -38,7 +37,17 @@ const login = async (req, res) => {
     if (!isMatch) return res.status(400).json({ error: 'Invalid credentials' });
 
     const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
-    res.json({ user: { id: user.id, full_name: user.full_name, email: user.email }, token });
+    res.json({
+      user: {
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        avatar: user.avatar,
+        about: user.about,
+        status: user.status
+      },
+      token
+    });
   } catch (error) {
     res.status(500).json({ error: 'Server error during login' });
   }
@@ -65,8 +74,7 @@ const changePassword = async (req, res) => {
       return res.status(401).json({ error: 'Incorrect current password' });
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const newHash = await bcrypt.hash(newPassword, salt);
+    const newHash = await bcrypt.hash(newPassword, 8);
 
     await pool.query(
       'UPDATE users SET password_hash = $1 WHERE email = $2', 

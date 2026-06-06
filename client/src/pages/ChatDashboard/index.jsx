@@ -109,7 +109,7 @@ export default function ChatDashboard() {
     try {
       const bytes = CryptoJS.AES.decrypt(ciphertext, getRoomKey(roomId));
       return bytes.toString(CryptoJS.enc.Utf8) || "[Decryption Error]";
-    } catch (err) {
+    } catch {
       return "[Decryption Error]";
     }
   };
@@ -121,6 +121,7 @@ export default function ChatDashboard() {
   useEffect(() => {
     if (!user) return;
     const newSocket = io(API_URL);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSocket(newSocket);
     return () => newSocket.disconnect();
   }, [user]);
@@ -164,6 +165,7 @@ export default function ChatDashboard() {
   useEffect(() => {
     if (!activeChat || !socket || !user) return;
     const roomId = generateRoomId(user, activeChat);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setRoom(roomId);
     socket.emit("join_room", roomId);
 
@@ -190,7 +192,7 @@ export default function ChatDashboard() {
       setShowCodeEditor(false);
       setTrustData({ score: 0, level: "New Contact", count: 0 });
     };
-  }, [activeChat, user?.email, socket]);
+  }, [activeChat, user, socket, setShowWhiteboard]);
 
   useEffect(() => {
     if (!activeChat || !socket || !room || messages.length === 0) return;
@@ -207,7 +209,10 @@ export default function ChatDashboard() {
       }
       return msg;
     });
-    if (hasChanges) setMessages(updatedMessages);
+    if (hasChanges) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setMessages(updatedMessages);
+    }
   }, [messages, activeChat, socket, room, user?.full_name]);
 
   useEffect(() => {
@@ -276,7 +281,7 @@ export default function ChatDashboard() {
       socket.off("user_typing");
       socket.off("user_stopped_typing");
     };
-  }, [room, user?.full_name, socket]);
+  }, [room, user, socket]);
 
   useEffect(() => scrollToBottom(), [messages, isTyping]);
   useEffect(() => {
@@ -352,7 +357,9 @@ export default function ChatDashboard() {
     try {
       const res = await axios.post(`${API_URL}/api/upload`, formData);
       await emitMessage(res.data.url);
-    } catch (err) {}
+    } catch (err) {
+      console.error("File upload failed", err);
+    }
   };
   const handleLogout = () => {
     localStorage.clear();
@@ -391,36 +398,65 @@ export default function ChatDashboard() {
     setMessages([]);
     setShowClearChatModal(false);
   };
-  const handleProfileUpdate = async (e) => {
+  const handleProfileUpdate = async (e, profileFields = {}) => {
     e.preventDefault();
     try {
       const res = await axios.put(`${API_URL}/api/users/profile`, {
         email: user.email,
         full_name: editName,
         avatar: user.avatar || "",
+        about: profileFields.about ?? user.about ?? "",
+        status: profileFields.status ?? user.status ?? "Online",
       });
       const updatedUser = { ...user, ...res.data };
       localStorage.setItem("nexus_user", JSON.stringify(updatedUser));
       setUser(updatedUser);
       setShowProfileModal(false);
-    } catch (err) {}
+    } catch (err) {
+      console.error("Profile update failed", err);
+    }
   };
   const handleAvatarUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const formData = new FormData();
-    formData.append("file", file);
+    if (file.size > 5 * 1024 * 1024) return;
     try {
-      const res = await axios.post(`${API_URL}/api/upload`, formData);
-      const updatedUser = { ...user, avatar: res.data.url };
-      localStorage.setItem("nexus_user", JSON.stringify(updatedUser));
-      setUser(updatedUser);
-      await axios.put(`${API_URL}/api/users/profile`, {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const res = await axios.put(`${API_URL}/api/users/profile`, {
         email: user.email,
         full_name: user.full_name,
-        avatar: res.data.url,
+        avatar: dataUrl,
+        about: user.about || "",
+        status: user.status || "Online",
       });
-    } catch (err) {}
+      const updatedUser = { ...user, ...res.data };
+      localStorage.setItem("nexus_user", JSON.stringify(updatedUser));
+      setUser(updatedUser);
+    } catch (err) {
+      console.error("Avatar upload failed", err);
+    }
+    e.target.value = "";
+  };
+  const handleRemoveAvatar = async () => {
+    try {
+      const res = await axios.put(`${API_URL}/api/users/profile`, {
+        email: user.email,
+        full_name: user.full_name,
+        avatar: "",
+        about: user.about || "",
+        status: user.status || "Online",
+      });
+      const updatedUser = { ...user, ...res.data };
+      localStorage.setItem("nexus_user", JSON.stringify(updatedUser));
+      setUser(updatedUser);
+    } catch (err) {
+      console.error("Avatar removal failed", err);
+    }
   };
 
   if (!user) return null;
@@ -563,6 +599,7 @@ export default function ChatDashboard() {
           setShowProfileModal={setShowProfileModal}
           profilePicRef={profilePicRef}
           handleAvatarUpload={handleAvatarUpload}
+          handleRemoveAvatar={handleRemoveAvatar}
           handleProfileUpdate={handleProfileUpdate}
         />
       )}
