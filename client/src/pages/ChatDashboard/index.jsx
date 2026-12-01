@@ -327,9 +327,6 @@ export default function ChatDashboard() {
   }, [room, user, socket]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isTyping]);
-  useEffect(() => {
     return () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     };
@@ -356,7 +353,14 @@ export default function ChatDashboard() {
           .sort((first, second) => first.id - second.id));
     },
   });
-  const pendingCount = pending.filter(message => message.userId === userId && message.room === room).length;
+  const sentOperations = new Set(messages.map(message => message.client_message_id));
+  const pendingInRoom = pending.filter(message => message.author_id === userId && message.room_id === room &&
+    !sentOperations.has(message.client_message_id));
+  const pendingCount = pendingInRoom.length;
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isTyping, pendingCount]);
 
   const sendMessage = async (e) => {
     e.preventDefault();
@@ -531,7 +535,7 @@ export default function ChatDashboard() {
               setShowClearChatModal={setShowClearChatModal}
             />
             <MessageList
-              messages={messages}
+              messages={[...messages, ...pendingInRoom]}
               user={user}
               isTyping={isTyping}
               messagesEndRef={messagesEndRef}
@@ -539,11 +543,6 @@ export default function ChatDashboard() {
               setShowDeleteModal={setShowDeleteModal}
               setShowCodeEditor={handleCodeEditorVisibility}
             />
-            {pendingCount > 0 && (
-              <p role="status" className="px-4 pb-2 text-sm text-gray-400">
-                {pendingCount} {pendingCount === 1 ? "message" : "messages"} queued securely on this device. Delivery resumes automatically when connected and the contact has an encryption key.
-              </p>
-            )}
             {(sendError || callError) && <p role="alert" className="px-4 text-sm text-red-300">{sendError || callError}</p>}
             <MessageInput
               currentMessage={currentMessage}

@@ -1,4 +1,4 @@
-import { ShieldAlert, FileText, Terminal, CheckCheck, Check, Trash2 } from 'lucide-react';
+import { ShieldAlert, FileText, Terminal, CheckCheck, Check, Clock, Trash2 } from 'lucide-react';
 import { useMemo } from 'react';
 import { isMessageAuthor, isMessageHidden } from '../messageIdentity.js';
 import { isLikelyScam } from '../scamClassifier.js';
@@ -64,6 +64,11 @@ export default function MessageList({
                     {msg.standardDelivery && <span>Not end-to-end encrypted</span>}
                     {msg.time}
                     {isMe && (
+                      msg.status === 'pending' ? (
+                        <span role="status" aria-label="Waiting to send encrypted message" title="Waiting to send encrypted message">
+                          <Clock className="h-3 w-3" aria-hidden="true" />
+                        </span>
+                      ) :
                       msg.status === 'read' ? <CheckCheck className="h-3 w-3 text-blue-400" /> : 
                       msg.status === 'delivered' ? <CheckCheck className="h-3 w-3 text-gray-300" /> : 
                       <Check className="h-3 w-3 text-gray-400" />
