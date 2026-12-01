@@ -6,24 +6,33 @@ const dotenv = require('dotenv');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const authRoutes = require('./routes/authRoutes');
+const e2eeRoutes = require('./routes/e2eeRoutes');
 const pool = require('./config/db');
+const { attachCodeCollaboration } = require('./codeCollaboration');
+const { attachCallSignaling } = require('./callSignaling');
+const { authenticate, requireRoom, requireUser } = require('./identity');
+const { attachMessageEvents } = require('./messageEvents');
 
 dotenv.config();
 const app = express();
 const server = http.createServer(app); 
 
-const uploadDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir);
+const uploadDir = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadDir, { recursive: true });
 
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, 'uploads/'),
-  filename: (req, file, cb) => cb(null, Date.now() + path.extname(file.originalname))
+  destination: (_req, _file, cb) => cb(null, uploadDir),
+  filename: (_req, file, cb) => {
+    const extension = path.extname(file.originalname).toLowerCase();
+    cb(null, randomUUID() + (/^\.[a-z0-9]{1,12}$/.test(extension) ? extension : ''));
+  }
 });
-const upload = multer({ storage });
+const upload = multer({ storage, limits: { fileSize: 20 * 1024 * 1024 } });
 
 const corsOptions = {
-  origin: process.env.CLIENT_URL || "http://localhost:5173",
+  origin: (process.env.CLIENT_URL || "http://localhost:5173").replace(/\/$/, ""),
   methods: ["GET", "POST", "PUT", "DELETE"],
   credentials: true
 };
@@ -32,14 +41,26 @@ const io = new Server(server, {
   cors: corsOptions,
 });
 
+io.use(async (socket, next) => {
+  try {
+    const user = await authenticate(socket.handshake.auth?.token);
+    if (!user) return next(new Error('Authentication required'));
+    socket.data.user = user;
+    next();
+  } catch (error) {
+    console.error('Socket authentication failed:', error.message);
+    next(new Error('Authentication unavailable'));
+  }
+});
+
 const onlineUsers = new Map(); 
 
 io.on('connection', (socket) => {
+  attachMessageEvents(socket);
   
   // BULLETPROOF ONLINE STATUS
-  socket.on('register_user', (userEmail) => {
-    if (!userEmail) return;
-    const email = userEmail.toLowerCase();
+  socket.on('register_user', () => {
+    const email = socket.data.user.email.toLowerCase();
     socket.data.email = email; 
 
     // Create a Set for this user if it doesn't exist
@@ -79,93 +100,67 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('join_room', (room_id) => socket.join(room_id));
-  socket.on('leave_room', (room_id) => socket.leave(room_id));
-
-  socket.on('send_message', async (data, callback) => {
-    try {
-      const result = await pool.query(
-        'INSERT INTO messages (room_id, author, message, time, status) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-        [data.room, data.author, data.message, data.time, 'sent']
-      );
-      const savedMessage = result.rows[0];
-      savedMessage.tempId = data.tempId; // Return tempId for frontend tracking
-      
-      if (callback) callback(savedMessage);
-      socket.to(data.room).emit('receive_message', savedMessage);
-    } catch (err) {
-      console.error(err);
+  const relay = (room, event, ...args) => {
+    if (typeof room === 'string' && room !== socket.id && socket.rooms.has(room)) {
+      socket.to(room).emit(event, ...args);
     }
-  });
+  };
 
-  // FIX: WHATSAPP LOGIC - Pass tempId back to sender to prevent race conditions
-  socket.on('message_delivered', async ({ room, messageId, tempId }) => {
-    if (!messageId || isNaN(messageId)) return;
-    try {
-      await pool.query("UPDATE messages SET status = 'delivered' WHERE id = $1 AND status = 'sent'", [messageId]);
-      socket.to(room).emit('message_delivered', { id: messageId, tempId });
-    } catch (err) {}
-  });
+  socket.on('whiteboard_draw', (request) => relay(request?.room, 'receive_whiteboard_draw', request?.data));
+  socket.on('whiteboard_clear', (room) => relay(room, 'receive_whiteboard_clear'));
 
-  socket.on('message_read', async ({ room, messageId, tempId }) => {
-    if (!messageId || isNaN(messageId)) return;
-    try {
-      await pool.query("UPDATE messages SET status = 'read' WHERE id = $1 AND status IN ('sent', 'delivered')", [messageId]);
-      socket.to(room).emit('message_read', { id: messageId, tempId });
-    } catch (err) {}
-  });
-
-  socket.on('delete_message', async ({ messageId, type, requester, room }) => {
-    try {
-      if (type === 'everyone') {
-        await pool.query("UPDATE messages SET is_deleted = true, message = '[DELETED]' WHERE id = $1 AND author = $2", [messageId, requester]);
-        socket.to(room).emit('message_deleted_everyone', messageId);
-      } else if (type === 'me') {
-        await pool.query("UPDATE messages SET deleted_for = array_append(COALESCE(deleted_for, '{}'), $2) WHERE id = $1", [messageId, requester]);
-      }
-    } catch (err) {}
-  });
-
-  socket.on('clear_chat', async ({ room, requester }) => {
-    try {
-      await pool.query("UPDATE messages SET deleted_for = array_append(COALESCE(deleted_for, '{}'), $2) WHERE room_id = $1", [room, requester]);
-    } catch (err) {}
-  });
-
-  socket.on('code_update', ({ room, code }) => {
-    socket.to(room).emit('receive_code_update', code);
-  });
-
-  socket.on('whiteboard_draw', ({ room, data }) => socket.to(room).emit('receive_whiteboard_draw', data));
-  socket.on('whiteboard_clear', (room) => socket.to(room).emit('receive_whiteboard_clear'));
-
-  socket.on('typing', (room) => socket.to(room).emit('user_typing'));
-  socket.on('stop_typing', (room) => socket.to(room).emit('user_stopped_typing'));
-  socket.on('call_user', (data) => socket.to(data.room).emit('incoming_call', { from: data.from, offer: data.offer, type: data.type }));
-  socket.on('answer_call', (data) => socket.to(data.room).emit('call_accepted', data.answer));
-  socket.on('ice_candidate', (data) => socket.to(data.room).emit('receive_ice_candidate', data.candidate));
-  socket.on('end_call', (room) => socket.to(room).emit('call_ended'));
+  socket.on('typing', (room) => relay(room, 'user_typing'));
+  socket.on('stop_typing', (room) => relay(room, 'user_stopped_typing'));
 });
+
+attachCodeCollaboration(io);
+attachCallSignaling(io);
 
 const PORT = process.env.PORT || 5000;
 
 app.use(cors(corsOptions));
 app.use(express.json({ limit: '8mb' }));
-app.use('/uploads', express.static(uploadDir)); 
+app.use('/uploads', express.static(uploadDir, {
+  setHeaders(res, filename) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (!/\.(?:jpe?g|png|gif|webp)$/i.test(filename)) {
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+  }
+}));
 app.use('/api/auth', authRoutes);
+app.use('/api/e2ee', e2eeRoutes);
 
-app.post('/api/upload', upload.single('file'), (req, res) => {
+app.get('/api/rtc/ice-servers', requireUser, (_req, res) => {
+  if (!process.env.RTC_ICE_SERVERS) {
+    return res.json([{ urls: 'stun:stun.l.google.com:19302' }]);
+  }
+  try {
+    const servers = JSON.parse(process.env.RTC_ICE_SERVERS);
+    if (!Array.isArray(servers) || !servers.length) throw new Error('Invalid ICE configuration');
+    res.json(servers);
+  } catch {
+    res.status(500).json({ error: 'Call network configuration is unavailable.' });
+  }
+});
+
+app.post('/api/upload', requireUser, upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
   const serverUrl = process.env.SERVER_URL || `http://localhost:${PORT}`;
   res.json({ url: `${serverUrl}/uploads/${req.file.filename}` });
+}, (error, _req, res, _next) => {
+  if (error.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: 'Attachments must be 20 MB or smaller.' });
+  }
+  res.status(400).json({ error: 'Could not upload the attachment.' });
 });
 
-app.put('/api/users/profile', async (req, res) => {
-  const { email, full_name, avatar = '', about = '', status = 'Online' } = req.body;
+app.put('/api/users/profile', requireUser, async (req, res) => {
+  const { full_name, avatar = '', about = '', status = 'Online' } = req.body;
   try {
     const result = await pool.query(
-      'UPDATE users SET full_name = $1, avatar = $2, about = $3, status = $4 WHERE email = $5 RETURNING id, full_name, email, avatar, about, status', 
-      [full_name, avatar, about, status, email]
+      'UPDATE users SET full_name = $1, avatar = $2, about = $3, status = $4 WHERE id = $5 RETURNING id, full_name, email, avatar, about, status',
+      [full_name, avatar, about, status, res.locals.user.id]
     );
     res.json(result.rows[0]);
   } catch (err) { 
@@ -182,7 +177,7 @@ app.get('/api/users', async (req, res) => {
   }
 });
 
-app.get('/api/messages/:room_id', async (req, res) => {
+app.get('/api/messages/:room_id', requireUser, requireRoom, async (req, res) => {
   try {
     const { room_id } = req.params;
     const result = await pool.query("SELECT * FROM messages WHERE room_id = $1 ORDER BY id ASC", [room_id]);
@@ -192,7 +187,7 @@ app.get('/api/messages/:room_id', async (req, res) => {
   }
 });
 
-app.get('/api/trust/:room_id', async (req, res) => {
+app.get('/api/trust/:room_id', requireUser, requireRoom, async (req, res) => {
   try {
     const { room_id } = req.params;
     const result = await pool.query('SELECT COUNT(*) FROM messages WHERE room_id = $1', [room_id]);
@@ -211,4 +206,16 @@ app.get('/api/trust/:room_id', async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`Nexus Backend running on port ${PORT}`));
+async function start() {
+  const migrationDir = path.join(__dirname, 'migrations');
+  for (const file of fs.readdirSync(migrationDir).filter(name => name.endsWith('.sql')).sort()) {
+    await pool.query(fs.readFileSync(path.join(migrationDir, file), 'utf8'));
+  }
+  server.listen(PORT, () => console.log(`Nexus Backend running on port ${PORT}`));
+}
+
+start().catch(async error => {
+  console.error('Database initialization failed:', error.message);
+  process.exitCode = 1;
+  await pool.end();
+});

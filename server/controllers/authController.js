@@ -4,10 +4,12 @@ const jwt = require('jsonwebtoken');
 
 const register = async (req, res) => {
   try {
-    const { fullName, email, password } = req.body;
+    const { fullName, password } = req.body;
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!email) return res.status(400).json({ error: 'Email is required' });
     
     // Check if user exists
-    const userCheck = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const userCheck = await pool.query('SELECT 1 FROM users WHERE lower(email) = $1', [email]);
     if (userCheck.rows.length > 0) return res.status(400).json({ error: 'User already exists' });
 
     // Hash password & save
@@ -21,6 +23,7 @@ const register = async (req, res) => {
     const token = jwt.sign({ id: newUser.rows[0].id }, process.env.JWT_SECRET, { expiresIn: '7d' });
     res.status(201).json({ user: newUser.rows[0], token });
   } catch (error) {
+    if (error.code === '23505') return res.status(400).json({ error: 'User already exists' });
     res.status(500).json({ error: 'Server error during registration' });
   }
 };
@@ -29,7 +32,7 @@ const login = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const result = await pool.query('SELECT * FROM users WHERE email = $1 OR email = lower($1) ORDER BY (email = $1) DESC LIMIT 1', [email]);
     if (result.rows.length === 0) return res.status(400).json({ error: 'Invalid credentials' });
 
     const user = result.rows[0];

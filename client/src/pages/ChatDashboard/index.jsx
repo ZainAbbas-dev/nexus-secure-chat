@@ -1,9 +1,13 @@
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { MessageSquare } from "lucide-react";
 import io from "socket.io-client";
 import axios from "axios";
 import CryptoJS from "crypto-js";
+import { getDevice } from "./security/deviceStorage";
+import { authConfig, getConversationDevices, registerDevice } from "./security/deviceDirectory";
+import { ENCRYPTED_PREFIX, decryptForDevice, encryptForDevices } from "./security/messageEncryption";
+import { deletedForUser, isMessageAuthor } from "./messageIdentity";
 
 // Custom Hooks
 import { useWebRTC } from "./hooks/useWebRTC";
@@ -20,7 +24,7 @@ import ProfileModal from "./components/Modals/ProfileModal";
 import TrustScoreModal from "./components/Modals/TrustScoreModal";
 import CallOverlay from "./components/Modals/CallOverlay";
 import Whiteboard from "./components/Whiteboard";
-import LiveCodeEditor from "./components/LiveCodeEditor";
+const LiveCodeEditor = lazy(() => import("./components/LiveCodeEditor"));
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
@@ -37,11 +41,23 @@ const generateRoomId = (me, them) => {
   return [id1, id2].sort().join("_");
 };
 
-const isSpam = (text) =>
-  /(?:verify.*account|update.*payment|password.*reset|crypto.*giveaway|click.*link.*win|http:\/\/\d+\.\d+\.\d+\.\d+|free.*money)/i.test(
-    text || "",
-  );
-
+async function decryptMessage(ciphertext, roomId, userId) {
+  if (ciphertext?.startsWith(ENCRYPTED_PREFIX)) {
+    try {
+      return await decryptForDevice(ciphertext, roomId, await getDevice(userId));
+    } catch {
+      return "[Encrypted message unavailable on this device]";
+    }
+  }
+  if (!ciphertext || !ciphertext.startsWith("U2Fsd") || !roomId)
+    return ciphertext || "";
+  try {
+    const bytes = CryptoJS.AES.decrypt(ciphertext, getRoomKey(roomId));
+    return bytes.toString(CryptoJS.enc.Utf8) || "[Decryption Error]";
+  } catch {
+    return "[Decryption Error]";
+  }
+}
 export default function ChatDashboard() {
   const navigate = useNavigate();
 
@@ -55,7 +71,9 @@ export default function ChatDashboard() {
   const [activeChat, setActiveChat] = useState(null);
   const [room, setRoom] = useState("");
   const [currentMessage, setCurrentMessage] = useState("");
+  const [sendError, setSendError] = useState("");
   const [messages, setMessages] = useState([]);
+  const persistedMessageCount = messages.filter((message) => message.id).length;
   const [isTyping, setIsTyping] = useState(false);
 
   const [showDeleteModal, setShowDeleteModal] = useState(null);
@@ -63,7 +81,7 @@ export default function ChatDashboard() {
   const [showClearChatModal, setShowClearChatModal] = useState(false);
   const [editName, setEditName] = useState(user?.full_name || "");
   const [showCodeEditor, setShowCodeEditor] = useState(false);
-  const [liveCode, setLiveCode] = useState("// Write your code here...");
+  const [codeEditorRoom, setCodeEditorRoom] = useState(null);
   const [trustData, setTrustData] = useState({
     score: 0,
     level: "New Contact",
@@ -76,18 +94,21 @@ export default function ChatDashboard() {
   const fileInputRef = useRef(null);
   const profilePicRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const activeRoomRef = useRef("");
+  const sendInProgress = useRef(false);
+  const pendingDraft = useRef(null);
 
   // Initialize Custom Hooks
   const {
     callStatus,
+    callError,
     incomingCallData,
     localStream,
     remoteStream,
     startCall,
     acceptCall,
-    endCallLocal,
     endCallNetwork,
-  } = useWebRTC(socket, user, room);
+  } = useWebRTC(socket, user, room, API_URL);
   const {
     canvasRef,
     showWhiteboard,
@@ -100,19 +121,6 @@ export default function ChatDashboard() {
     clearCanvas,
   } = useWhiteboard(socket, room, room ? getRoomKey(room) : null);
 
-  const scrollToBottom = () =>
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-
-  const decryptMessage = (ciphertext, roomId) => {
-    if (!ciphertext || !ciphertext.startsWith("U2Fsd") || !roomId)
-      return ciphertext || "";
-    try {
-      const bytes = CryptoJS.AES.decrypt(ciphertext, getRoomKey(roomId));
-      return bytes.toString(CryptoJS.enc.Utf8) || "[Decryption Error]";
-    } catch {
-      return "[Decryption Error]";
-    }
-  };
 
   useEffect(() => {
     if (!user) navigate("/");
@@ -120,11 +128,20 @@ export default function ChatDashboard() {
 
   useEffect(() => {
     if (!user) return;
-    const newSocket = io(API_URL);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    const newSocket = io(API_URL, { auth: { token: localStorage.getItem("nexus_token") } });
     setSocket(newSocket);
     return () => newSocket.disconnect();
   }, [user]);
+
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    registerDevice(API_URL, userId).catch(() => {
+      if (active) setSendError("This device could not register its encryption key.");
+    });
+    return () => { active = false; };
+  }, [userId]);
 
   useEffect(() => {
     if (!socket || !user?.email) return;
@@ -165,27 +182,54 @@ export default function ChatDashboard() {
   useEffect(() => {
     if (!activeChat || !socket || !user) return;
     const roomId = generateRoomId(user, activeChat);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setRoom(roomId);
-    socket.emit("join_room", roomId);
-
-    axios
-      .get(`${API_URL}/api/messages/${roomId}`)
-      .then((res) =>
-        setMessages(
-          res.data.map((msg) => ({
-            ...msg,
-            message: decryptMessage(msg.message, roomId),
-          })),
-        ),
-      )
-      .catch(() => {});
-    axios
-      .get(`${API_URL}/api/trust/${roomId}`)
-      .then((res) => setTrustData(res.data))
-      .catch(() => {});
-
+    activeRoomRef.current = roomId;
+    let request;
+    const joinRoom = async () => {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const membership = await socket.timeout(5000).emitWithAck("join_room", roomId);
+        if (!membership.ok || controller.signal.aborted) return;
+        const { data } = await axios.get(
+          `${API_URL}/api/messages/${encodeURIComponent(roomId)}`,
+          { ...authConfig(), signal: controller.signal },
+        );
+        const history = await Promise.all(data.map(async (msg) => ({
+          ...msg, message: await decryptMessage(msg.message, roomId, user.id),
+        })));
+        if (controller.signal.aborted) return;
+        setMessages((previous) => {
+          const historyIds = new Set(history.map((msg) => msg.id));
+          const operationIds = new Set(history.map((msg) => msg.client_message_id).filter(Boolean));
+          const byId = new Map(previous.filter((msg) => msg.id).map((msg) => [msg.id, msg]));
+          return [
+            ...history.map((msg) => {
+              const live = byId.get(msg.id);
+              if (!live) return msg;
+              const status = live.status === "read" || (live.status === "delivered" && msg.status === "sent")
+                ? live.status : msg.status;
+              const is_deleted = live.is_deleted || msg.is_deleted;
+              return {
+                ...msg, status, is_deleted,
+                message: is_deleted ? "[DELETED]" : msg.message,
+                deleted_for: [...new Set([...(msg.deleted_for || []), ...(live.deleted_for || [])])],
+              };
+            }),
+            ...previous.filter((msg) => !historyIds.has(msg.id) && !operationIds.has(msg.tempId)),
+          ];
+        });
+      } catch {
+        // Reconnection will retry room membership and history together.
+      }
+    };
+    socket.on("connect", joinRoom);
+    if (socket.connected) void joinRoom();
     return () => {
+      request?.abort();
+      socket.off("connect", joinRoom);
+      activeRoomRef.current = "";
       socket.emit("leave_room", roomId);
       setMessages([]);
       setShowWhiteboard(false);
@@ -195,56 +239,49 @@ export default function ChatDashboard() {
   }, [activeChat, user, socket, setShowWhiteboard]);
 
   useEffect(() => {
-    if (!activeChat || !socket || !room || messages.length === 0) return;
-    let hasChanges = false;
-    const updatedMessages = messages.map((msg) => {
-      if (msg.author !== user?.full_name && msg.status !== "read" && msg.id) {
-        hasChanges = true;
-        socket.emit("message_read", {
-          room,
-          messageId: msg.id,
-          tempId: msg.tempId,
-        });
-        return { ...msg, status: "read" };
-      }
-      return msg;
-    });
-    if (hasChanges) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setMessages(updatedMessages);
+    if (!room) return;
+    const controller = new AbortController();
+    axios
+      .get(`${API_URL}/api/trust/${encodeURIComponent(room)}`, {
+        ...authConfig(), signal: controller.signal,
+      })
+      .then(({ data }) => setTrustData(data))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [room, persistedMessageCount]);
+
+  useEffect(() => {
+    if (!activeChat || !socket || !room || !user || messages.length === 0) return;
+    const unread = messages.filter((msg) => !isMessageAuthor(msg, user) && msg.status !== "read" && msg.id && !msg.is_deleted);
+    if (!unread.length) return;
+    const unreadIds = new Set(unread.map((msg) => msg.id));
+    for (const messageId of unreadIds) {
+      socket.emit("message_read", { room, messageId });
     }
-  }, [messages, activeChat, socket, room, user?.full_name]);
+    setMessages((previous) => previous.map((msg) => unreadIds.has(msg.id) ? { ...msg, status: "read" } : msg));
+  }, [messages, activeChat, socket, room, user]);
 
   useEffect(() => {
     if (!socket || !user) return;
 
-    socket.on("receive_message", (data) => {
-      const correctRoomId = data.room_id || data.room || room;
-      setMessages((prev) => [
-        ...prev,
-        { ...data, message: decryptMessage(data.message, correctRoomId) },
-      ]);
-      if (data.author !== user.full_name && data.id) {
-        socket.emit("message_delivered", {
-          room: correctRoomId,
-          messageId: data.id,
-          tempId: data.tempId,
-        });
-        if (correctRoomId === room) {
-          socket.emit("message_read", {
-            room: correctRoomId,
-            messageId: data.id,
-            tempId: data.tempId,
-          });
-          setTrustData((prev) => ({ ...prev, count: prev.count + 1 }));
-        }
+    socket.on("receive_message", async (data) => {
+      const correctRoomId = data.room_id || data.room;
+      if (correctRoomId !== room) return;
+      const message = await decryptMessage(data.message, correctRoomId, user.id);
+      if (activeRoomRef.current !== correctRoomId) return;
+      setMessages((previous) => {
+        if (previous.some((entry) => entry.id === data.id)) return previous;
+        return [...previous, { ...data, message }].sort((a, b) => (a.id ?? Infinity) - (b.id ?? Infinity));
+      });
+      if (!isMessageAuthor(data, user) && data.id) {
+        socket.emit("message_delivered", { room: correctRoomId, messageId: data.id });
       }
     });
 
     socket.on("message_delivered", ({ id, tempId }) =>
       setMessages((prev) =>
         prev.map((msg) =>
-          (msg.id === id || msg.tempId === tempId) && msg.status !== "read"
+          (msg.id === id || (tempId && msg.tempId === tempId)) && msg.status !== "read"
             ? { ...msg, status: "delivered" }
             : msg,
         ),
@@ -253,7 +290,7 @@ export default function ChatDashboard() {
     socket.on("message_read", ({ id, tempId }) =>
       setMessages((prev) =>
         prev.map((msg) =>
-          msg.id === id || msg.tempId === tempId
+          msg.id === id || (tempId && msg.tempId === tempId)
             ? { ...msg, status: "read" }
             : msg,
         ),
@@ -268,7 +305,6 @@ export default function ChatDashboard() {
         ),
       ),
     );
-    socket.on("receive_code_update", (code) => setLiveCode(code));
     socket.on("user_typing", () => setIsTyping(true));
     socket.on("user_stopped_typing", () => setIsTyping(false));
 
@@ -277,13 +313,14 @@ export default function ChatDashboard() {
       socket.off("message_delivered");
       socket.off("message_read");
       socket.off("message_deleted_everyone");
-      socket.off("receive_code_update");
       socket.off("user_typing");
       socket.off("user_stopped_typing");
     };
   }, [room, user, socket]);
 
-  useEffect(() => scrollToBottom(), [messages, isTyping]);
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isTyping]);
   useEffect(() => {
     return () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -301,64 +338,83 @@ export default function ChatDashboard() {
     );
   };
 
-  const emitMessage = async (messageContent) => {
+  const emitMessage = async (messageContent, clientMessageId = crypto.randomUUID()) => {
+    setSendError("");
+    let ciphertext;
+    try {
+      const devices = await getConversationDevices(API_URL, user.id, activeChat.id);
+      ciphertext = await encryptForDevices(messageContent, room, devices);
+    } catch (error) {
+      if (activeRoomRef.current === room) {
+        setSendError(error.response ? "Could not get encryption keys. Try again." : error.message);
+      }
+      return false;
+    }
+    if (activeRoomRef.current !== room) return false;
     const timeString = `${new Date().getHours()}:${new Date().getMinutes().toString().padStart(2, "0")}`;
     const messageData = {
       room,
-      author: user?.full_name || "Unknown",
-      message: CryptoJS.AES.encrypt(
-        messageContent,
-        getRoomKey(room),
-      ).toString(),
+      author: user.full_name,
+      author_id: user.id,
+      message: ciphertext,
       time: timeString,
-      tempId: Date.now().toString() + Math.random().toString(),
+      tempId: clientMessageId,
+      clientMessageId,
       status: "sent",
     };
 
-    socket.emit("send_message", messageData, (serverMessage) => {
-      if (serverMessage) {
-        setMessages((prev) =>
-          prev.map((msg) => {
-            if (msg.tempId === messageData.tempId) {
-              return {
-                ...serverMessage,
-                message: messageContent,
-                status:
-                  msg.status === "read" || msg.status === "delivered"
-                    ? msg.status
-                    : serverMessage.status,
-              };
-            }
-            return msg;
-          }),
-        );
+    setMessages((previous) => previous.some((msg) => msg.client_message_id === clientMessageId)
+      ? previous
+      : [...previous, { ...messageData, message: messageContent }]);
+    try {
+      const serverMessage = await socket.timeout(8000).emitWithAck("send_message", messageData);
+      if (!serverMessage?.id) throw new Error("Message acknowledgement missing");
+      if (activeRoomRef.current === room) {
+        setMessages((previous) => previous.map((msg) => (
+          msg.tempId === messageData.tempId
+            ? { ...serverMessage, message: messageContent, status: msg.status === "sent" ? serverMessage.status : msg.status }
+            : msg
+        )));
       }
-    });
-    setMessages((prev) => [
-      ...prev,
-      { ...messageData, message: messageContent },
-    ]);
-    setTrustData((prev) => ({ ...prev, count: prev.count + 1 }));
+      return true;
+    } catch {
+      if (activeRoomRef.current === room) {
+        setMessages((previous) => previous.filter((msg) => msg.tempId !== messageData.tempId));
+        setSendError("Message delivery could not be confirmed.");
+      }
+      return false;
+    }
   };
 
   const sendMessage = async (e) => {
     e.preventDefault();
-    if (currentMessage.trim() !== "" && room && socket) {
-      await emitMessage(currentMessage);
-      setCurrentMessage("");
-      socket.emit("stop_typing", room);
+    if (!currentMessage.trim() || !room || !socket || sendInProgress.current) return;
+    sendInProgress.current = true;
+    try {
+      const oldDraft = pendingDraft.current;
+      const clientMessageId = oldDraft?.room === room && oldDraft.text === currentMessage
+        ? oldDraft.id : crypto.randomUUID();
+      pendingDraft.current = { room, text: currentMessage, id: clientMessageId };
+      if (await emitMessage(currentMessage, clientMessageId)) {
+        pendingDraft.current = null;
+        setCurrentMessage((draft) => draft === currentMessage ? "" : draft);
+        socket.emit("stop_typing", room);
+      }
+    } finally {
+      sendInProgress.current = false;
     }
   };
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
+    e.target.value = "";
     if (!file || !room) return;
     const formData = new FormData();
     formData.append("file", file);
     try {
-      const res = await axios.post(`${API_URL}/api/upload`, formData);
+      const res = await axios.post(`${API_URL}/api/upload`, formData, authConfig());
       await emitMessage(res.data.url);
     } catch (err) {
-      console.error("File upload failed", err);
+      if (activeRoomRef.current === room) setSendError(err.response?.data?.error || "File upload failed.");
     }
   };
   const handleLogout = () => {
@@ -366,48 +422,46 @@ export default function ChatDashboard() {
     if (socket) socket.disconnect();
     navigate("/");
   };
-  const handleDeleteMessage = (type) => {
-    if (!showDeleteModal || !socket) return;
-    const msgId = showDeleteModal.id || showDeleteModal.tempId;
-    socket.emit("delete_message", {
-      messageId: msgId,
-      type,
-      requester: user.full_name,
-      room,
-    });
-    if (type === "me")
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msgId || m.tempId === msgId
-            ? { ...m, deleted_for: [...(m.deleted_for || []), user.full_name] }
-            : m,
-        ),
-      );
-    else if (type === "everyone")
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msgId || m.tempId === msgId
-            ? { ...m, is_deleted: true, message: "[DELETED]" }
-            : m,
-        ),
-      );
+  const handleDeleteMessage = async (type) => {
+    if (!showDeleteModal?.id || !socket) return;
+    const messageId = showDeleteModal.id;
     setShowDeleteModal(null);
+    try {
+      const result = await socket.timeout(5000).emitWithAck("delete_message", {
+        messageId, type, room,
+      });
+      if (!result?.ok) throw new Error("Deletion rejected");
+      if (activeRoomRef.current !== room) return;
+      setMessages((previous) => previous.map((message) => {
+        if (message.id !== messageId) return message;
+        return type === "me"
+          ? { ...message, deleted_for: [...(message.deleted_for || []), deletedForUser(user)] }
+          : { ...message, is_deleted: true, message: "[DELETED]" };
+      }));
+    } catch {
+      if (activeRoomRef.current === room) setSendError("Could not delete this message.");
+    }
   };
-  const handleClearChat = () => {
-    socket.emit("clear_chat", { room, requester: user.full_name });
-    setMessages([]);
+
+  const handleClearChat = async () => {
     setShowClearChatModal(false);
+    try {
+      const result = await socket.timeout(5000).emitWithAck("clear_chat", { room });
+      if (!result?.ok) throw new Error("Chat clear rejected");
+      if (activeRoomRef.current === room) setMessages([]);
+    } catch {
+      if (activeRoomRef.current === room) setSendError("Could not clear this chat.");
+    }
   };
   const handleProfileUpdate = async (e, profileFields = {}) => {
     e.preventDefault();
     try {
       const res = await axios.put(`${API_URL}/api/users/profile`, {
-        email: user.email,
         full_name: editName,
         avatar: user.avatar || "",
         about: profileFields.about ?? user.about ?? "",
         status: profileFields.status ?? user.status ?? "Online",
-      });
+      }, authConfig());
       const updatedUser = { ...user, ...res.data };
       localStorage.setItem("nexus_user", JSON.stringify(updatedUser));
       setUser(updatedUser);
@@ -428,12 +482,11 @@ export default function ChatDashboard() {
         reader.readAsDataURL(file);
       });
       const res = await axios.put(`${API_URL}/api/users/profile`, {
-        email: user.email,
         full_name: user.full_name,
         avatar: dataUrl,
         about: user.about || "",
         status: user.status || "Online",
-      });
+      }, authConfig());
       const updatedUser = { ...user, ...res.data };
       localStorage.setItem("nexus_user", JSON.stringify(updatedUser));
       setUser(updatedUser);
@@ -445,18 +498,22 @@ export default function ChatDashboard() {
   const handleRemoveAvatar = async () => {
     try {
       const res = await axios.put(`${API_URL}/api/users/profile`, {
-        email: user.email,
         full_name: user.full_name,
         avatar: "",
         about: user.about || "",
         status: user.status || "Online",
-      });
+      }, authConfig());
       const updatedUser = { ...user, ...res.data };
       localStorage.setItem("nexus_user", JSON.stringify(updatedUser));
       setUser(updatedUser);
     } catch (err) {
       console.error("Avatar removal failed", err);
     }
+  };
+
+  const handleCodeEditorVisibility = (open) => {
+    if (open) setCodeEditorRoom(room);
+    setShowCodeEditor(open);
   };
 
   if (!user) return null;
@@ -501,7 +558,7 @@ export default function ChatDashboard() {
               setShowTrustModal={setShowTrustModal}
               startCall={startCall}
               setShowWhiteboard={setShowWhiteboard}
-              setShowCodeEditor={setShowCodeEditor}
+              setShowCodeEditor={handleCodeEditorVisibility}
               setShowClearChatModal={setShowClearChatModal}
             />
             <MessageList
@@ -510,10 +567,10 @@ export default function ChatDashboard() {
               isTyping={isTyping}
               messagesEndRef={messagesEndRef}
               API_URL={API_URL}
-              isSpam={isSpam}
               setShowDeleteModal={setShowDeleteModal}
-              setShowCodeEditor={setShowCodeEditor}
+              setShowCodeEditor={handleCodeEditorVisibility}
             />
+            {(sendError || callError) && <p role="alert" className="px-4 text-sm text-red-300">{sendError || callError}</p>}
             <MessageInput
               currentMessage={currentMessage}
               handleTyping={handleTyping}
@@ -522,7 +579,7 @@ export default function ChatDashboard() {
               handleFileUpload={handleFileUpload}
               insertCodeTemplate={() => {
                 setCurrentMessage("LIVE_CODE_BLOCK");
-                setShowCodeEditor(true);
+                handleCodeEditorVisibility(true);
               }}
               activeChat={activeChat}
             />
@@ -543,15 +600,16 @@ export default function ChatDashboard() {
           activeChat={activeChat}
         />
       )}
-      {showCodeEditor && (
-        <LiveCodeEditor
-          setShowCodeEditor={setShowCodeEditor}
-          liveCode={liveCode}
-          handleCodeChange={(val) => {
-            setLiveCode(val);
-            socket.emit("code_update", { room, code: val });
-          }}
-        />
+      {socket && room && (showCodeEditor || codeEditorRoom === room) && (
+        <Suspense fallback={<div role="status">Loading code editor…</div>}>
+          <LiveCodeEditor
+            key={room}
+            socket={socket}
+            room={room}
+            isOpen={showCodeEditor}
+            setShowCodeEditor={handleCodeEditorVisibility}
+          />
+        </Suspense>
       )}
       {showWhiteboard && (
         <Whiteboard
@@ -610,7 +668,7 @@ export default function ChatDashboard() {
               Delete Message?
             </h3>
             <div className="flex flex-col gap-3 w-full">
-              {showDeleteModal.author === user?.full_name && (
+              {showDeleteModal.author_id != null && isMessageAuthor(showDeleteModal, user) && (
                 <button
                   onClick={() => handleDeleteMessage("everyone")}
                   className="w-full bg-transparent border border-red-500 text-red-500 hover:bg-red-500 hover:text-white py-3 rounded-xl font-medium transition"
@@ -637,7 +695,6 @@ export default function ChatDashboard() {
       <CallOverlay
         callStatus={callStatus}
         incomingCallData={incomingCallData}
-        endCallLocal={endCallLocal}
         acceptCall={acceptCall}
         localStream={localStream}
         remoteStream={remoteStream}

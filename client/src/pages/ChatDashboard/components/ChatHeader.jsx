@@ -30,7 +30,7 @@ export default function ChatHeader({
             ) : (
               <div className="h-10 w-10 bg-gray-700 rounded-full flex items-center justify-center"><UserIcon className="h-5 w-5 text-gray-300" /></div>
             )}
-            {trustData.score >= 75 && <div className="absolute -bottom-1 -right-1 bg-dark-800 rounded-full p-0.5"><BadgeCheck className="h-4 w-4 text-blue-500" /></div>}
+            {activeChat.is_verified && <div className="absolute -bottom-1 -right-1 bg-dark-800 rounded-full p-0.5"><BadgeCheck className="h-4 w-4 text-blue-500" /></div>}
           </div>
           <div className="flex flex-col">
             <h2 className="font-semibold text-lg leading-tight flex items-center gap-1">{activeChat.full_name}</h2>

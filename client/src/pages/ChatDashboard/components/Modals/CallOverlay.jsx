@@ -1,10 +1,28 @@
-import { useEffect, useRef } from 'react';
-import { Phone, PhoneOff, User as UserIcon } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Phone, PhoneOff, Mic, MicOff, Video, VideoOff, User as UserIcon } from 'lucide-react';
+
+function toggleTrack(track) {
+  track.enabled = !track.enabled;
+  return track.enabled;
+}
+
+function MediaToggle({ track, enableLabel, disableLabel, enabledIcon, disabledIcon }) {
+  const [enabled, setEnabled] = useState(track.enabled);
+  return (
+    <button
+      type="button"
+      aria-label={enabled ? disableLabel : enableLabel}
+      className="bg-gray-800 hover:bg-gray-700 p-4 rounded-full"
+      onClick={() => setEnabled(toggleTrack(track))}
+    >
+      {enabled ? enabledIcon : disabledIcon}
+    </button>
+  );
+}
 
 export default function CallOverlay({
   callStatus,
   incomingCallData,
-  endCallLocal,
   acceptCall,
   localStream,
   remoteStream,
@@ -21,6 +39,8 @@ export default function CallOverlay({
   }, [localStream, remoteStream, callStatus]);
 
   if (callStatus === 'idle') return null;
+  const audioTrack = localStream?.getAudioTracks()[0];
+  const videoTrack = localStream?.getVideoTracks()[0];
 
   if (callStatus === 'receiving') {
     return (
@@ -31,7 +51,7 @@ export default function CallOverlay({
           </div>
           <h2 className="text-2xl font-bold text-white mb-2">{incomingCallData?.from}</h2>
           <div className="flex gap-4 w-full">
-            <button onClick={endCallLocal} className="flex-1 bg-red-500 hover:bg-red-600 text-white py-3 rounded-xl font-medium transition">Decline</button>
+            <button onClick={endCallNetwork} className="flex-1 bg-red-500 hover:bg-red-600 text-white py-3 rounded-xl font-medium transition">Decline</button>
             <button onClick={acceptCall} className="flex-1 bg-green-500 hover:bg-green-600 text-white py-3 rounded-xl font-medium transition flex items-center justify-center gap-2">Accept</button>
           </div>
         </div>
@@ -57,7 +77,9 @@ export default function CallOverlay({
         </div>
       </div>
       <div className="h-20 bg-dark-900 border-t border-gray-800 flex items-center justify-center gap-6 pb-safe">
-        <button onClick={endCallNetwork} className="bg-red-500 hover:bg-red-600 p-4 rounded-full shadow-lg transition transform hover:scale-105">
+        {audioTrack && <MediaToggle key={audioTrack.id} track={audioTrack} enableLabel="Unmute microphone" disableLabel="Mute microphone" enabledIcon={<Mic className="h-6 w-6" />} disabledIcon={<MicOff className="h-6 w-6" />} />}
+        {videoTrack && <MediaToggle key={videoTrack.id} track={videoTrack} enableLabel="Turn camera on" disableLabel="Turn camera off" enabledIcon={<Video className="h-6 w-6" />} disabledIcon={<VideoOff className="h-6 w-6" />} />}
+        <button onClick={endCallNetwork} aria-label="End call" className="bg-red-500 hover:bg-red-600 p-4 rounded-full shadow-lg transition transform hover:scale-105">
           <PhoneOff className="h-6 w-6 text-white" />
         </button>
       </div>

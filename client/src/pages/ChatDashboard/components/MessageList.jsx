@@ -1,4 +1,7 @@
 import { ShieldAlert, FileText, Terminal, CheckCheck, Check, Trash2 } from 'lucide-react';
+import { useMemo } from 'react';
+import { isMessageAuthor, isMessageHidden } from '../messageIdentity.js';
+import { isLikelyScam } from '../scamClassifier.js';
 
 export default function MessageList({
   messages,
@@ -6,22 +9,24 @@ export default function MessageList({
   isTyping,
   messagesEndRef,
   API_URL,
-  isSpam,
   setShowDeleteModal,
   setShowCodeEditor
 }) {
-  const visibleMessages = messages.filter(msg => !(msg.deleted_for && msg.deleted_for.includes(user.full_name)));
+  const visibleMessages = useMemo(() => messages
+    .filter(msg => !isMessageHidden(msg, user))
+    .map(msg => {
+      const isMe = isMessageAuthor(msg, user);
+      const isFileUrl = msg.message.startsWith(`${API_URL}/uploads/`);
+      const isImage = isFileUrl && /\.(jpeg|jpg|gif|png|webp)$/i.test(msg.message);
+      const isCodeBlock = msg.message === 'LIVE_CODE_BLOCK';
+      const showScamWarning = !isMe && !msg.is_deleted && !isFileUrl && !isCodeBlock && isLikelyScam(msg.message);
+
+      return { msg, isMe, isFileUrl, isImage, isCodeBlock, showScamWarning };
+    }), [messages, user, API_URL]);
 
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-4 relative">
-      {visibleMessages.map((msg, index) => {
-        const isMe = msg.author === user?.full_name;
-        const isFileUrl = msg.message.startsWith(`${API_URL}/uploads/`);
-        const isImage = isFileUrl && msg.message.match(/\.(jpeg|jpg|gif|png|webp)$/i) != null;
-        const isDoc = isFileUrl && !isImage;
-        const isCodeBlock = msg.message === "LIVE_CODE_BLOCK";
-        
-        const spamFlag = !isMe && !msg.is_deleted && !isFileUrl && !isCodeBlock && isSpam(msg.message);
+      {visibleMessages.map(({ msg, isMe, isFileUrl, isImage, isCodeBlock, showScamWarning }, index) => {
         const messageKey = msg.id || msg.tempId || `msg-${index}`;
 
         return (
@@ -29,10 +34,10 @@ export default function MessageList({
             <div className={`flex items-center gap-2 ${isMe ? 'flex-row-reverse' : 'flex-row'}`}>
               <div className={`max-w-[70%] px-4 py-2 rounded-2xl shadow-md ${ msg.is_deleted ? 'bg-transparent border border-gray-700 text-gray-500 italic' : isCodeBlock ? 'bg-gray-800 border border-green-500/50 text-white rounded-lg w-64' : isMe ? 'bg-brand-500 text-white rounded-tr-sm' : 'bg-dark-800 border border-gray-700 text-gray-100 rounded-tl-sm'}`}>
                 
-                {spamFlag && (
+                {showScamWarning && (
                   <div className="bg-red-500/20 border border-red-500/50 text-red-200 text-xs p-2 rounded-lg mb-2 flex gap-2 items-start">
                     <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
-                    <p><strong>Security Alert:</strong> This message matches known phishing or scam patterns. Do not click links or share information.</p>
+                    <p><strong>Possible scam.</strong> This device detected suspicious signs. Verify the sender before opening links or sharing information.</p>
                   </div>
                 )}
 
@@ -40,7 +45,7 @@ export default function MessageList({
                   <div className="flex items-center gap-2">🚫 <span>This message was deleted</span></div>
                 ) : isImage ? (
                   <img src={msg.message} alt="Media" className="max-w-[200px] sm:max-w-xs rounded-lg mt-1 cursor-pointer" />
-                ) : isDoc ? (
+                ) : isFileUrl ? (
                   <a href={msg.message} target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 bg-dark-900/50 p-3 rounded-xl hover:bg-dark-900 transition">
                     <div className="p-2 bg-brand-500/20 rounded-lg text-brand-500"><FileText className="h-6 w-6" /></div>
                     <span className="text-sm font-medium underline">Download Attachment</span>

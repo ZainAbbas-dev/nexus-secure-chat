@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { MessageSquare, Mail, Lock, User, AlertCircle, Loader2, CheckCircle } from 'lucide-react';
 import axios from 'axios';
 
@@ -125,6 +125,15 @@ export default function Auth() {
               />
             </div>
           </div>
+
+          {isLogin && (
+            <div className="text-right">
+              <Link to="/forgot-password" state={{ email: formData.email }}
+                className="text-sm font-medium text-gray-300 hover:text-white hover:underline">
+                Forgot password?
+              </Link>
+            </div>
+          )}
 
           <button
             type="submit"
