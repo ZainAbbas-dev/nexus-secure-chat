@@ -1,14 +1,22 @@
-import { encryptForDevices } from './messageEncryption.js';
+import { decryptForDevice, encryptForDevices } from './messageEncryption.js';
 
+// Kept for displaying previously delivered messages.
 export const STANDARD_PREFIX = 'nexus-standard-v1:';
 
 export class MissingContactKeysError extends Error {}
 
-export async function prepareOutgoingMessage({ text, room, loadDevices, confirmStandardDelivery }) {
+export function sealQueuedMessage(text, room, device) {
+  return encryptForDevices(text, room, [device]);
+}
+
+export async function prepareQueuedDelivery(entry, device, loadDevices) {
+  let devices;
   try {
-    return await encryptForDevices(text, room, await loadDevices());
+    devices = await loadDevices();
   } catch (error) {
-    if (!(error instanceof MissingContactKeysError)) throw error;
-    return confirmStandardDelivery() ? STANDARD_PREFIX + text : null;
+    if (error instanceof MissingContactKeysError) return null;
+    throw error;
   }
+  const text = await decryptForDevice(entry.sealed, entry.room, device);
+  return { text, ciphertext: await encryptForDevices(text, entry.room, devices) };
 }

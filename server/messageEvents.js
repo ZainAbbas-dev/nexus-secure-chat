@@ -3,6 +3,19 @@ const { isDatabaseId, isRoomMember } = require('./identity');
 
 const unavailable = { ok: false, error: 'Conversation or message unavailable' };
 
+function isEncryptedEnvelope(message) {
+  const prefix = 'nexus-e2ee-v1:';
+  if (typeof message !== 'string' || !message.startsWith(prefix)) return false;
+  try {
+    const { key, iv, content, devices } = JSON.parse(message.slice(prefix.length));
+    return key?.kty === 'EC' && key.crv === 'P-256' &&
+      typeof iv === 'string' && typeof content === 'string' &&
+      devices && !Array.isArray(devices) && typeof devices === 'object' && Object.keys(devices).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function attachMessageEvents(socket) {
   const { id: userId, full_name: fullName } = socket.data.user;
   const personalMarker = `user:${userId}`;
@@ -47,7 +60,7 @@ function attachMessageEvents(socket) {
 
   handle('send_message', async (request) => {
     const { room, message, time, tempId, clientMessageId } = request ?? {};
-    if (typeof message !== 'string' || !message || typeof time !== 'string' || time.length > 10) return unavailable;
+    if (!isEncryptedEnvelope(message) || typeof time !== 'string' || time.length > 10) return unavailable;
     if (clientMessageId != null && (
       typeof clientMessageId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientMessageId)
     )) return unavailable;

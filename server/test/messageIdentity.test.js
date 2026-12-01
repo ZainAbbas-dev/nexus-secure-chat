@@ -97,7 +97,10 @@ test('authenticated chat keeps message ownership and personal deletion tied to a
   assert.deepEqual(await alice.emitWithAck('join_room', room), { ok: true });
   assert.deepEqual(await bob.emitWithAck('join_room', room), { ok: true });
   assert.equal((await charlie.emitWithAck('join_room', room)).ok, false);
-  const operation = { room, message: 'encrypted test message', time: '13:25', clientMessageId: randomUUID() };
+  const { createDeviceKey, encryptForDevices } = await import('../../client/src/pages/ChatDashboard/security/messageEncryption.js');
+  const message = await encryptForDevices('encrypted test message', room, [await createDeviceKey()]);
+  const operation = { room, message, time: '13:25', clientMessageId: randomUUID() };
+  assert.equal((await alice.emitWithAck('send_message', { ...operation, message: 'nexus-standard-v1:hello' })).ok, false);
   const saved = await alice.emitWithAck('send_message', operation);
   const replay = await alice.emitWithAck('send_message', { ...operation, tempId: 'retry' });
   assert.equal(replay.id, saved.id);
@@ -118,7 +121,7 @@ test('authenticated chat keeps message ownership and personal deletion tied to a
   assert.deepEqual(await bob.emitWithAck('delete_message', { room, messageId: saved.id, type: 'me' }), { ok: true });
   const [hiddenForBob] = await (await history(2)).json();
   assert.deepEqual(hiddenForBob.deleted_for, ['user:2']);
-  assert.equal(hiddenForBob.message, 'encrypted test message');
+  assert.equal(hiddenForBob.message, message);
   const [visibleToAlice] = await (await history(1)).json();
   assert.equal(visibleToAlice.id, saved.id);
   assert.deepEqual(await alice.emitWithAck('delete_message', { room, messageId: saved.id, type: 'everyone' }), { ok: true });

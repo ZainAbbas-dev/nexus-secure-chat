@@ -5,12 +5,13 @@ import io from "socket.io-client";
 import axios from "axios";
 import CryptoJS from "crypto-js";
 import { getDevice } from "./security/deviceStorage";
-import { authConfig, getConversationDevices, registerDevice } from "./security/deviceDirectory";
+import { authConfig, registerDevice } from "./security/deviceDirectory";
 import { ENCRYPTED_PREFIX, decryptForDevice } from "./security/messageEncryption";
-import { prepareOutgoingMessage, STANDARD_PREFIX } from "./security/outgoingMessage";
+import { STANDARD_PREFIX } from "./security/outgoingMessage";
 import { deletedForUser, isMessageAuthor } from "./messageIdentity";
 
 // Custom Hooks
+import { useEncryptedOutbox } from "./hooks/useEncryptedOutbox";
 import { useWebRTC } from "./hooks/useWebRTC";
 import { useWhiteboard } from "./hooks/useWhiteboard";
 
@@ -98,7 +99,7 @@ export default function ChatDashboard() {
   const typingTimeoutRef = useRef(null);
   const activeRoomRef = useRef("");
   const sendInProgress = useRef(false);
-  const pendingDraft = useRef(null);
+
 
   // Initialize Custom Hooks
   const {
@@ -139,10 +140,14 @@ export default function ChatDashboard() {
   useEffect(() => {
     if (!userId) return;
     let active = true;
-    registerDevice(API_URL, userId).catch(() => {
-      if (active) setSendError("This device could not register its encryption key.");
-    });
-    return () => { active = false; };
+    let retry;
+    const register = () => {
+      registerDevice(API_URL, userId).catch(() => {
+        if (active) retry = setTimeout(register, 5000);
+      });
+    };
+    register();
+    return () => { active = false; clearTimeout(retry); };
   }, [userId]);
 
   useEffect(() => {
@@ -341,75 +346,29 @@ export default function ChatDashboard() {
     );
   };
 
-  const emitMessage = async (messageContent, clientMessageId = crypto.randomUUID()) => {
-    setSendError("");
-    let ciphertext;
-    try {
-      ciphertext = await prepareOutgoingMessage({
-        text: messageContent,
-        room,
-        loadDevices: () => getConversationDevices(API_URL, user.id, activeChat.id),
-        confirmStandardDelivery: () => activeRoomRef.current === room && window.confirm(
-          "This contact has no encryption key yet. Send this message without end-to-end encryption? The server can read it.",
-        ),
-      });
-    } catch (error) {
-      if (activeRoomRef.current === room) {
-        setSendError(error.response ? "Could not get encryption keys. Try again." : error.message);
-      }
-      return false;
-    }
-    if (ciphertext === null || activeRoomRef.current !== room) return false;
-    const standardDelivery = ciphertext.startsWith(STANDARD_PREFIX);
-    const timeString = `${new Date().getHours()}:${new Date().getMinutes().toString().padStart(2, "0")}`;
-    const messageData = {
-      room,
-      author: user.full_name,
-      author_id: user.id,
-      message: ciphertext,
-      time: timeString,
-      tempId: clientMessageId,
-      clientMessageId,
-      status: "sent",
-    };
-
-    setMessages((previous) => previous.some((msg) => msg.client_message_id === clientMessageId)
-      ? previous
-      : [...previous, { ...messageData, message: messageContent, standardDelivery }]);
-    try {
-      const serverMessage = await socket.timeout(8000).emitWithAck("send_message", messageData);
-      if (!serverMessage?.id) throw new Error("Message acknowledgement missing");
-      if (activeRoomRef.current === room) {
-        setMessages((previous) => previous.map((msg) => (
-          msg.tempId === messageData.tempId
-            ? { ...serverMessage, message: messageContent, standardDelivery, status: msg.status === "sent" ? serverMessage.status : msg.status }
-            : msg
-        )));
-      }
-      return true;
-    } catch {
-      if (activeRoomRef.current === room) {
-        setMessages((previous) => previous.filter((msg) => msg.tempId !== messageData.tempId));
-        setSendError("Message delivery could not be confirmed.");
-      }
-      return false;
-    }
-  };
+  const { queueMessage, pending } = useEncryptedOutbox({
+    api: API_URL, socket, userId,
+    onDelivered: (saved, text) => {
+      if (activeRoomRef.current !== saved.room_id) return;
+      setMessages(previous => previous.some(message => message.id === saved.id)
+        ? previous
+        : [...previous, { ...saved, message: saved.is_deleted ? "[DELETED]" : text }]
+          .sort((first, second) => first.id - second.id));
+    },
+  });
+  const pendingCount = pending.filter(message => message.userId === userId && message.room === room).length;
 
   const sendMessage = async (e) => {
     e.preventDefault();
     if (!currentMessage.trim() || !room || !socket || sendInProgress.current) return;
     sendInProgress.current = true;
     try {
-      const oldDraft = pendingDraft.current;
-      const clientMessageId = oldDraft?.room === room && oldDraft.text === currentMessage
-        ? oldDraft.id : crypto.randomUUID();
-      pendingDraft.current = { room, text: currentMessage, id: clientMessageId };
-      if (await emitMessage(currentMessage, clientMessageId)) {
-        pendingDraft.current = null;
-        setCurrentMessage((draft) => draft === currentMessage ? "" : draft);
-        socket.emit("stop_typing", room);
-      }
+      setSendError("");
+      await queueMessage({ text: currentMessage, room, contactId: activeChat.id });
+      setCurrentMessage(draft => draft === currentMessage ? "" : draft);
+      socket.emit("stop_typing", room);
+    } catch {
+      if (activeRoomRef.current === room) setSendError("Could not securely save this message. Your draft is still here.");
     } finally {
       sendInProgress.current = false;
     }
@@ -422,7 +381,7 @@ export default function ChatDashboard() {
     formData.append("file", file);
     try {
       const res = await axios.post(`${API_URL}/api/upload`, formData, authConfig());
-      await emitMessage(res.data.url);
+      await queueMessage({ text: res.data.url, room, contactId: activeChat.id });
     } catch (err) {
       if (activeRoomRef.current === room) setSendError(err.response?.data?.error || "File upload failed.");
     }
@@ -580,6 +539,11 @@ export default function ChatDashboard() {
               setShowDeleteModal={setShowDeleteModal}
               setShowCodeEditor={handleCodeEditorVisibility}
             />
+            {pendingCount > 0 && (
+              <p role="status" className="px-4 pb-2 text-sm text-gray-400">
+                {pendingCount} {pendingCount === 1 ? "message" : "messages"} queued securely on this device. Delivery resumes automatically when connected and the contact has an encryption key.
+              </p>
+            )}
             {(sendError || callError) && <p role="alert" className="px-4 text-sm text-red-300">{sendError || callError}</p>}
             <MessageInput
               currentMessage={currentMessage}

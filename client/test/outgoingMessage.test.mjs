@@ -1,26 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createDeviceKey, decryptForDevice } from '../src/pages/ChatDashboard/security/messageEncryption.js';
-import { MissingContactKeysError, prepareOutgoingMessage, STANDARD_PREFIX } from '../src/pages/ChatDashboard/security/outgoingMessage.js';
+import { MissingContactKeysError, prepareQueuedDelivery, sealQueuedMessage } from '../src/pages/ChatDashboard/security/outgoingMessage.js';
 
-const text = 'hello';
-const room = 'test-room';
-const missing = async () => { throw new MissingContactKeysError(); };
+test('a queued message remains encrypted until recipient keys become available', async () => {
+  const text = 'hello from the encrypted queue';
+  const room = 'test-room';
+  const sender = await createDeviceKey();
+  const recipient = await createDeviceKey();
+  const sealed = await sealQueuedMessage(text, room, sender);
+  assert.ok(!sealed.includes(text));
+  await assert.rejects(decryptForDevice(sealed, room, recipient));
 
-test('a message without recipient keys requires individual consent', async () => {
-  assert.equal(await prepareOutgoingMessage({ text, room, loadDevices: missing, confirmStandardDelivery: () => false }), null);
-  assert.equal(await prepareOutgoingMessage({ text, room, loadDevices: missing, confirmStandardDelivery: () => true }), STANDARD_PREFIX + text);
-});
+  const entry = { room, sealed };
+  assert.equal(await prepareQueuedDelivery(entry, sender, async () => {
+    throw new MissingContactKeysError();
+  }), null);
+  await assert.rejects(prepareQueuedDelivery(entry, sender, async () => {
+    throw new Error('Network failure');
+  }), /Network failure/);
 
-test('an unrelated key lookup error never falls back', async () => {
-  const loadDevices = async () => { throw new Error('Network failure'); };
-  await assert.rejects(prepareOutgoingMessage({ text, room, loadDevices, confirmStandardDelivery: () => assert.fail() }), /Network failure/);
-});
-
-test('registered contacts still get encrypted messages', async () => {
-  const device = await createDeviceKey();
-  const message = await prepareOutgoingMessage({
-    text, room, loadDevices: async () => [device], confirmStandardDelivery: () => assert.fail(),
-  });
-  assert.equal(await decryptForDevice(message, room, device), text);
+  const ready = await prepareQueuedDelivery(entry, sender, async () => [sender, recipient]);
+  assert.equal(await decryptForDevice(ready.ciphertext, room, recipient), text);
 });

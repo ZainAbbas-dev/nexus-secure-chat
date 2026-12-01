@@ -6,7 +6,7 @@ export function authConfig() {
   return { headers: { Authorization: `Bearer ${localStorage.getItem("nexus_token")}` } };
 }
 
-export async function registerDevice(api, userId, config = authConfig()) {
+export async function registerDevice(api, userId, config = { ...authConfig(), timeout: 8000 }) {
   const device = await getDevice(userId);
   await axios.put(`${api}/api/e2ee/devices/${device.deviceId}`, {
     publicKey: device.publicKey,
@@ -15,7 +15,7 @@ export async function registerDevice(api, userId, config = authConfig()) {
 }
 
 export async function getConversationDevices(api, userId, contactId) {
-  const config = authConfig();
+  const config = { ...authConfig(), timeout: 8000 };
   const device = await registerDevice(api, userId, config);
   const list = (id) => axios.get(`${api}/api/e2ee/users/${id}/devices`, config)
     .then(({ data }) => data.devices);
