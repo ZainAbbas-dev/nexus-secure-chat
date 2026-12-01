@@ -182,9 +182,9 @@ export default function ChatDashboard() {
     if (!user?.email) return;
     axios
       .get(`${API_URL}/api/users`)
-      .then((res) => setUsers(res.data.filter((u) => u.email !== user.email)))
+      .then((res) => setUsers(res.data.filter((u) => u.id !== user.id)))
       .catch(() => {});
-  }, [user?.email, showProfileModal]);
+  }, [user?.email, user?.id, showProfileModal]);
 
   useEffect(() => {
     if (!activeChat || !socket || !user) return;
@@ -192,13 +192,14 @@ export default function ChatDashboard() {
     setRoom(roomId);
     activeRoomRef.current = roomId;
     let request;
-    const joinRoom = async () => {
+    let active = true;
+    let joined = false;
+    const refreshHistory = async (force = false) => {
+      if (!active || (request && !force)) return;
       request?.abort();
       const controller = new AbortController();
       request = controller;
       try {
-        const membership = await socket.timeout(5000).emitWithAck("join_room", roomId);
-        if (!membership.ok || controller.signal.aborted) return;
         const { data } = await axios.get(
           `${API_URL}/api/messages/${encodeURIComponent(roomId)}`,
           { ...authConfig(), signal: controller.signal },
@@ -229,14 +230,34 @@ export default function ChatDashboard() {
           ];
         });
       } catch {
-        // Reconnection will retry room membership and history together.
+        // Retry on reconnect or while real-time chat is unavailable.
+      } finally {
+        if (request === controller) request = undefined;
       }
     };
-    socket.on("connect", joinRoom);
-    if (socket.connected) void joinRoom();
+    const joinRoom = async () => {
+      try {
+        const membership = await socket.timeout(5000).emitWithAck("join_room", roomId);
+        if (active) joined = socket.connected && membership.ok;
+      } finally {
+        void refreshHistory(joined);
+      }
+    };
+    const onConnect = () => void joinRoom().catch(() => {});
+    const onDisconnect = () => { joined = false; };
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    if (socket.connected) onConnect();
+    else void refreshHistory();
+    const retry = setInterval(() => {
+      if (!joined) void refreshHistory();
+    }, 5000);
     return () => {
+      active = false;
+      clearInterval(retry);
       request?.abort();
-      socket.off("connect", joinRoom);
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
       activeRoomRef.current = "";
       socket.emit("leave_room", roomId);
       setMessages([]);

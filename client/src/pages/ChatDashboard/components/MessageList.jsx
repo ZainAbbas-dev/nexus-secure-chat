@@ -65,8 +65,11 @@ export default function MessageList({
                     {msg.time}
                     {isMe && (
                       msg.status === 'pending' ? (
-                        <span role="status" aria-label="Waiting to send encrypted message" title="Waiting to send encrypted message">
-                          <Clock className="h-3 w-3" aria-hidden="true" />
+                        <span role="status" className="flex items-center gap-1"
+                          aria-label={msg.pendingReason || 'Waiting to send encrypted message'}
+                          title={msg.pendingReason || 'Waiting to send encrypted message'}>
+                          <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          {msg.pendingReason && <span>{msg.pendingReason}</span>}
                         </span>
                       ) :
                       msg.status === 'read' ? <CheckCheck className="h-3 w-3 text-blue-400" /> : 

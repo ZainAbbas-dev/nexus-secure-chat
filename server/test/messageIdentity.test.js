@@ -101,7 +101,19 @@ test('authenticated chat keeps message ownership and personal deletion tied to a
   const message = await encryptForDevices('encrypted test message', room, [await createDeviceKey()]);
   const operation = { room, message, time: '13:25', clientMessageId: randomUUID() };
   assert.equal((await alice.emitWithAck('send_message', { ...operation, message: 'nexus-standard-v1:hello' })).ok, false);
-  const saved = await alice.emitWithAck('send_message', operation);
+  const post = (id, body) => fetch(`${origin}/api/messages`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token(id)}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await post(3, operation)).status, 422);
+  assert.equal((await post(1, { ...operation, message: 'unencrypted' })).status, 422);
+  const incoming = once(bob, 'receive_message');
+  const response = await post(1, operation);
+  assert.equal(response.status, 201);
+  const saved = await response.json();
+  assert.equal((await incoming)[0].id, saved.id);
+  assert.equal((await post(1, operation)).status, 200);
   const replay = await alice.emitWithAck('send_message', { ...operation, tempId: 'retry' });
   assert.equal(replay.id, saved.id);
   assert.equal(replay.replayed, true);

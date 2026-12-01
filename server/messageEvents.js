@@ -16,8 +16,32 @@ function isEncryptedEnvelope(message) {
   }
 }
 
+async function saveEncryptedMessage(request, { id: userId, full_name: fullName }) {
+  const { room, message, time, tempId, clientMessageId } = request ?? {};
+  if (!isEncryptedEnvelope(message) || typeof time !== 'string' || time.length > 10) return unavailable;
+  if (clientMessageId != null && (
+    typeof clientMessageId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientMessageId)
+  )) return unavailable;
+  if (!await isRoomMember(room, userId)) return unavailable;
+
+  const { rows } = await pool.query(
+    `INSERT INTO messages (room_id, author, author_id, message, time, status, client_message_id)
+     VALUES ($1, $2, $3, $4, $5, 'sent', $6)
+     ON CONFLICT (author_id, room_id, client_message_id) DO NOTHING RETURNING *`,
+    [room, fullName || 'Unknown', userId, message, time, clientMessageId ?? null]
+  );
+  const optimisticId = typeof tempId === 'string' && tempId.length <= 100 ? { tempId } : {};
+  if (rows.length) return { ...rows[0], ...optimisticId };
+
+  const existing = await pool.query(
+    'SELECT * FROM messages WHERE author_id = $1 AND room_id = $2 AND client_message_id = $3',
+    [userId, room, clientMessageId]
+  );
+  return existing.rowCount ? { ...existing.rows[0], ...optimisticId, replayed: true } : unavailable;
+}
+
 function attachMessageEvents(socket) {
-  const { id: userId, full_name: fullName } = socket.data.user;
+  const { id: userId } = socket.data.user;
   const personalMarker = `user:${userId}`;
   const pendingJoins = new Map();
 
@@ -58,29 +82,7 @@ function attachMessageEvents(socket) {
     socket.leave(room);
   });
 
-  handle('send_message', async (request) => {
-    const { room, message, time, tempId, clientMessageId } = request ?? {};
-    if (!isEncryptedEnvelope(message) || typeof time !== 'string' || time.length > 10) return unavailable;
-    if (clientMessageId != null && (
-      typeof clientMessageId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientMessageId)
-    )) return unavailable;
-    if (!await isRoomMember(room, userId)) return unavailable;
-
-    const { rows } = await pool.query(
-      `INSERT INTO messages (room_id, author, author_id, message, time, status, client_message_id)
-       VALUES ($1, $2, $3, $4, $5, 'sent', $6)
-       ON CONFLICT (author_id, room_id, client_message_id) DO NOTHING RETURNING *`,
-      [room, fullName || 'Unknown', userId, message, time, clientMessageId ?? null]
-    );
-    const optimisticId = typeof tempId === 'string' && tempId.length <= 100 ? { tempId } : {};
-    if (rows.length) return { ...rows[0], ...optimisticId };
-
-    const existing = await pool.query(
-      'SELECT * FROM messages WHERE author_id = $1 AND room_id = $2 AND client_message_id = $3',
-      [userId, room, clientMessageId]
-    );
-    return existing.rowCount ? { ...existing.rows[0], ...optimisticId, replayed: true } : unavailable;
-  }, (saved) => {
+  handle('send_message', request => saveEncryptedMessage(request, socket.data.user), saved => {
     if (saved.id && !saved.replayed) socket.to(saved.room_id).emit('receive_message', saved);
   });
 
@@ -138,4 +140,4 @@ function attachMessageEvents(socket) {
   });
 }
 
-module.exports = { attachMessageEvents };
+module.exports = { attachMessageEvents, saveEncryptedMessage };

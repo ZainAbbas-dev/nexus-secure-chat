@@ -13,7 +13,7 @@ const pool = require('./config/db');
 const { attachCodeCollaboration } = require('./codeCollaboration');
 const { attachCallSignaling } = require('./callSignaling');
 const { authenticate, requireRoom, requireUser } = require('./identity');
-const { attachMessageEvents } = require('./messageEvents');
+const { attachMessageEvents, saveEncryptedMessage } = require('./messageEvents');
 
 dotenv.config();
 const app = express();
@@ -175,6 +175,14 @@ app.get('/api/users', async (req, res) => {
   } catch (err) { 
     res.status(500).json({ error: 'Failed to fetch users' }); 
   }
+});
+
+app.post('/api/messages', requireUser, async (req, res) => {
+  if (!req.body?.clientMessageId) return res.status(400).json({ error: 'Message ID is required' });
+  const saved = await saveEncryptedMessage(req.body, res.locals.user);
+  if (!saved.id) return res.status(422).json(saved);
+  if (!saved.replayed) io.to(saved.room_id).emit('receive_message', saved);
+  res.status(saved.replayed ? 200 : 201).json(saved);
 });
 
 app.get('/api/messages/:room_id', requireUser, requireRoom, async (req, res) => {
