@@ -1,5 +1,6 @@
 import axios from "axios";
 import { getDevice } from "./deviceStorage";
+import { MissingContactKeysError } from "./outgoingMessage";
 
 export function authConfig() {
   return { headers: { Authorization: `Bearer ${localStorage.getItem("nexus_token")}` } };
@@ -20,7 +21,7 @@ export async function getConversationDevices(api, userId, contactId) {
     .then(({ data }) => data.devices);
   const [ownDevices, contactDevices] = await Promise.all([list(userId), list(contactId)]);
   if (!contactDevices.length) {
-    throw new Error("Your contact needs to open Nexus Chat once to set up their encryption key.");
+    throw new MissingContactKeysError("The recipient has no encryption keys.");
   }
   // The sender's local key remains included even if directory results are stale.
   const devices = new Map([...ownDevices, ...contactDevices, device]

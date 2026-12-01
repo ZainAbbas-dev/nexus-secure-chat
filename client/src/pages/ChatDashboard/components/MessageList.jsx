@@ -61,6 +61,7 @@ export default function MessageList({
                 )}
                 {!msg.is_deleted && (
                   <span className="text-[10px] opacity-60 flex justify-end mt-1 items-center gap-1">
+                    {msg.standardDelivery && <span>Not end-to-end encrypted</span>}
                     {msg.time}
                     {isMe && (
                       msg.status === 'read' ? <CheckCheck className="h-3 w-3 text-blue-400" /> : 

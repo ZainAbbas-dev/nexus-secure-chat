@@ -12,7 +12,7 @@ Nexus Secure Chat is a full-stack messaging application built with React, Node.j
 
 ## Features
 
-- **End-to-End Encryption** — New message bodies are encrypted in the browser with AES-GCM. Each message key is wrapped for the devices registered to both participants.
+- **End-to-End Encryption** — New message bodies are encrypted in the browser with AES-GCM. Each message key is wrapped for the devices registered to both participants. If the recipient has no registered device, the sender may explicitly approve a single message without end-to-end encryption.
 - **AI Spam & Scam Detection** — A small classifier runs in the browser and flags possible phishing, suspicious links, and crypto scams.
 - **Trust Score Engine** — Each conversation builds a trust level based on interaction history (New Contact → Established → Trusted → Highly Trusted), displayed as a colour-coded shield.
 - **Read Receipts** — Single grey tick (sent), double grey ticks (delivered), double blue ticks (read).

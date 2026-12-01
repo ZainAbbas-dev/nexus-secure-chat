@@ -6,7 +6,8 @@ import axios from "axios";
 import CryptoJS from "crypto-js";
 import { getDevice } from "./security/deviceStorage";
 import { authConfig, getConversationDevices, registerDevice } from "./security/deviceDirectory";
-import { ENCRYPTED_PREFIX, decryptForDevice, encryptForDevices } from "./security/messageEncryption";
+import { ENCRYPTED_PREFIX, decryptForDevice } from "./security/messageEncryption";
+import { prepareOutgoingMessage, STANDARD_PREFIX } from "./security/outgoingMessage";
 import { deletedForUser, isMessageAuthor } from "./messageIdentity";
 
 // Custom Hooks
@@ -42,6 +43,7 @@ const generateRoomId = (me, them) => {
 };
 
 async function decryptMessage(ciphertext, roomId, userId) {
+  if (ciphertext?.startsWith(STANDARD_PREFIX)) return ciphertext.slice(STANDARD_PREFIX.length);
   if (ciphertext?.startsWith(ENCRYPTED_PREFIX)) {
     try {
       return await decryptForDevice(ciphertext, roomId, await getDevice(userId));
@@ -197,7 +199,8 @@ export default function ChatDashboard() {
           { ...authConfig(), signal: controller.signal },
         );
         const history = await Promise.all(data.map(async (msg) => ({
-          ...msg, message: await decryptMessage(msg.message, roomId, user.id),
+          ...msg, standardDelivery: msg.message?.startsWith(STANDARD_PREFIX),
+          message: await decryptMessage(msg.message, roomId, user.id),
         })));
         if (controller.signal.aborted) return;
         setMessages((previous) => {
@@ -271,7 +274,7 @@ export default function ChatDashboard() {
       if (activeRoomRef.current !== correctRoomId) return;
       setMessages((previous) => {
         if (previous.some((entry) => entry.id === data.id)) return previous;
-        return [...previous, { ...data, message }].sort((a, b) => (a.id ?? Infinity) - (b.id ?? Infinity));
+        return [...previous, { ...data, message, standardDelivery: data.message?.startsWith(STANDARD_PREFIX) }].sort((a, b) => (a.id ?? Infinity) - (b.id ?? Infinity));
       });
       if (!isMessageAuthor(data, user) && data.id) {
         socket.emit("message_delivered", { room: correctRoomId, messageId: data.id });
@@ -342,15 +345,22 @@ export default function ChatDashboard() {
     setSendError("");
     let ciphertext;
     try {
-      const devices = await getConversationDevices(API_URL, user.id, activeChat.id);
-      ciphertext = await encryptForDevices(messageContent, room, devices);
+      ciphertext = await prepareOutgoingMessage({
+        text: messageContent,
+        room,
+        loadDevices: () => getConversationDevices(API_URL, user.id, activeChat.id),
+        confirmStandardDelivery: () => activeRoomRef.current === room && window.confirm(
+          "This contact has no encryption key yet. Send this message without end-to-end encryption? The server can read it.",
+        ),
+      });
     } catch (error) {
       if (activeRoomRef.current === room) {
         setSendError(error.response ? "Could not get encryption keys. Try again." : error.message);
       }
       return false;
     }
-    if (activeRoomRef.current !== room) return false;
+    if (ciphertext === null || activeRoomRef.current !== room) return false;
+    const standardDelivery = ciphertext.startsWith(STANDARD_PREFIX);
     const timeString = `${new Date().getHours()}:${new Date().getMinutes().toString().padStart(2, "0")}`;
     const messageData = {
       room,
@@ -365,14 +375,14 @@ export default function ChatDashboard() {
 
     setMessages((previous) => previous.some((msg) => msg.client_message_id === clientMessageId)
       ? previous
-      : [...previous, { ...messageData, message: messageContent }]);
+      : [...previous, { ...messageData, message: messageContent, standardDelivery }]);
     try {
       const serverMessage = await socket.timeout(8000).emitWithAck("send_message", messageData);
       if (!serverMessage?.id) throw new Error("Message acknowledgement missing");
       if (activeRoomRef.current === room) {
         setMessages((previous) => previous.map((msg) => (
           msg.tempId === messageData.tempId
-            ? { ...serverMessage, message: messageContent, status: msg.status === "sent" ? serverMessage.status : msg.status }
+            ? { ...serverMessage, message: messageContent, standardDelivery, status: msg.status === "sent" ? serverMessage.status : msg.status }
             : msg
         )));
       }
