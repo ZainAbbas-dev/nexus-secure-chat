@@ -75,6 +75,7 @@ export default function ChatDashboard() {
   const [room, setRoom] = useState("");
   const [currentMessage, setCurrentMessage] = useState("");
   const [sendError, setSendError] = useState("");
+  const [keySetupError, setKeySetupError] = useState("");
   const [messages, setMessages] = useState([]);
   const persistedMessageCount = messages.filter((message) => message.id).length;
   const [isTyping, setIsTyping] = useState(false);
@@ -141,13 +142,33 @@ export default function ChatDashboard() {
     if (!userId) return;
     let active = true;
     let retry;
-    const register = () => {
-      registerDevice(API_URL, userId).catch(() => {
-        if (active) retry = setTimeout(register, 5000);
-      });
+    let registering = false;
+    const register = async () => {
+      if (!active || registering) return;
+      registering = true;
+      clearTimeout(retry);
+      try {
+        await registerDevice(API_URL, userId);
+        if (active) setKeySetupError("");
+      } catch (error) {
+        if (!active) return;
+        if (error.response?.status === 401) {
+          setKeySetupError("Your session expired. Sign out and sign in again to register this device’s encryption key.");
+        } else {
+          setKeySetupError("Could not register this device’s encryption key. Retrying automatically.");
+          retry = setTimeout(register, 5000);
+        }
+      } finally {
+        registering = false;
+      }
     };
-    register();
-    return () => { active = false; clearTimeout(retry); };
+    void register();
+    window.addEventListener("online", register);
+    return () => {
+      active = false;
+      clearTimeout(retry);
+      window.removeEventListener("online", register);
+    };
   }, [userId]);
 
   useEffect(() => {
@@ -541,6 +562,7 @@ export default function ChatDashboard() {
       <div
         className={`flex-1 flex flex-col bg-dark-900/95 transition-all z-10 ${!activeChat ? "max-sm:hidden" : ""}`}
       >
+        {keySetupError && <p role="alert" className="px-4 py-2 text-sm text-red-300">{keySetupError}</p>}
         {activeChat ? (
           <>
             <ChatHeader

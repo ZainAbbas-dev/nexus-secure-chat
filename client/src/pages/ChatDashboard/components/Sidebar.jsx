@@ -67,7 +67,10 @@ export default function Sidebar({
                 <div className="absolute -bottom-1 -right-1 bg-dark-900 rounded-full p-0.5"><BadgeCheck className="h-3 w-3 text-blue-400" /></div>
               )}
             </div>
-            <h4 className="font-medium text-white">{contact.full_name}</h4>
+            <div className="min-w-0">
+              <h4 className="truncate font-medium text-white">{contact.full_name}</h4>
+              <p className="truncate text-xs text-gray-400" title={contact.email}>{contact.email}</p>
+            </div>
           </div>
         ))}
       </div>

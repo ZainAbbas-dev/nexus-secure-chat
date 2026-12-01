@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { MessageSquare, Mail, Lock, User, AlertCircle, Loader2, CheckCircle } from 'lucide-react';
 import axios from 'axios';
+import { registerDevice } from './ChatDashboard/security/deviceDirectory';
+
+const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 export default function Auth() {
   const [isLogin, setIsLogin] = useState(true);
@@ -9,6 +12,7 @@ export default function Auth() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState(''); // New state for success message
   const [loading, setLoading] = useState(false);
+  const [securingDevice, setSecuringDevice] = useState(false);
   
   const navigate = useNavigate();
 
@@ -31,24 +35,28 @@ export default function Auth() {
       : formData;
 
     try {
-      const response = await axios.post(`${import.meta.env.VITE_API_URL}/api/auth${endpoint}`, payload);
-      
-      if (!isLogin) {
-        localStorage.setItem('nexus_token', response.data.token);
-        localStorage.setItem('nexus_user', JSON.stringify(response.data.user));
-        navigate('/chat');
-      } else {
-        // --- LOGIN SUCCESS LOGIC ---
-        // Save tokens and navigate to dashboard
-        localStorage.setItem('nexus_token', response.data.token);
-        localStorage.setItem('nexus_user', JSON.stringify(response.data.user));
-        navigate('/chat');
+      const { data } = await axios.post(`${apiUrl}/api/auth${endpoint}`, payload, { timeout: 15000 });
+      setSecuringDevice(true);
+      try {
+        await registerDevice(apiUrl, data.user.id, {
+          headers: { Authorization: `Bearer ${data.token}` },
+          timeout: 12000,
+        });
+      } catch {
+        if (!isLogin) setIsLogin(true);
+        setError(isLogin
+          ? 'Could not set up encryption for this browser. Check your connection and try signing in again.'
+          : 'Your account was created. Sign in again to finish setting up encryption for this browser.');
+        return;
       }
-
+      localStorage.setItem('nexus_token', data.token);
+      localStorage.setItem('nexus_user', JSON.stringify(data.user));
+      navigate('/chat');
     } catch (err) {
       setError(err.response?.data?.error || 'An error occurred. Please try again.');
     } finally {
       setLoading(false);
+      setSecuringDevice(false);
     }
   };
 
@@ -67,7 +75,7 @@ export default function Auth() {
 
         {/* Error Banner */}
         {error && (
-          <div className="bg-red-500/10 border border-red-500/50 rounded-lg p-3 flex items-center gap-3 text-red-400 text-sm">
+          <div role="alert" className="bg-red-500/10 border border-red-500/50 rounded-lg p-3 flex items-center gap-3 text-red-400 text-sm">
             <AlertCircle className="h-5 w-5 shrink-0" />
             <p>{error}</p>
           </div>
@@ -140,7 +148,7 @@ export default function Auth() {
             disabled={loading}
             className="w-full flex justify-center py-3 px-4 border border-transparent rounded-xl shadow-sm text-sm font-semibold text-white bg-brand-500 hover:bg-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
           >
-            {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : (isLogin ? 'Sign In' : 'Sign Up')}
+            {securingDevice ? 'Setting up encryption…' : loading ? <Loader2 className="h-5 w-5 animate-spin" /> : (isLogin ? 'Sign In' : 'Sign Up')}
           </button>
         </form>
 
